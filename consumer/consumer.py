@@ -11,7 +11,7 @@ Uso: python -m consumer.consumer [--lote 200] [--sair-ocioso 20] [--atraso-ms 0]
 """
 import argparse, json, signal, time
 
-from confluent_kafka import Consumer, KafkaError, Producer
+from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
 from elasticsearch import Elasticsearch, helpers
 from elasticsearch.exceptions import ApiError, ConnectionError as ESConnectionError, TransportError
 
@@ -27,12 +27,16 @@ def _sinal(*_):
 
 
 def lag_total(c):
-    total = 0
-    for tp in c.assignment():
-        _, alto = c.get_watermark_offsets(tp, cached=False, timeout=5)
-        pos = c.position([tp])[0].offset
-        total += max(alto - (pos if pos >= 0 else 0), 0)
-    return total
+    """Lag atual; devolve -1 se o broker não responder (a métrica nunca derruba o consumidor)."""
+    try:
+        total = 0
+        for tp in c.assignment():
+            _, alto = c.get_watermark_offsets(tp, cached=False, timeout=5)
+            pos = c.position([tp])[0].offset
+            total += max(alto - (pos if pos >= 0 else 0), 0)
+        return total
+    except KafkaException:
+        return -1
 
 
 def enviar_dlq(prod, msg, motivo):
@@ -83,8 +87,13 @@ def main():
     while not parar:
         msgs = c.consume(num_messages=a.lote, timeout=1.0)
         if not msgs:
-            if a.sair_ocioso and time.time() - ultima_msg > a.sair_ocioso:
+            # antes da 1ª mensagem há a entrada no grupo (lenta em máquina fraca): dá mais tempo
+            limite = a.sair_ocioso if primeira else max(a.sair_ocioso, 180)
+            if a.sair_ocioso and time.time() - ultima_msg > limite:
                 break
+            if not primeira and time.time() - ultimo_log >= 10:
+                print(f"aguardando partições... atribuídas={len(c.assignment())}", flush=True)
+                ultimo_log = time.time()
             continue
         ultima_msg = time.time()
         primeira = primeira or ultima_msg
@@ -112,7 +121,12 @@ def main():
         if parar:
             break  # não confirma: o lote será relido
         prod.flush()
-        c.commit(asynchronous=False)
+        try:
+            c.commit(asynchronous=False)
+        except KafkaException as e:
+            # sessão do grupo perdida (broker lento): o lote será relido após o rejoin.
+            # Não há duplicata: o _id do documento é determinístico.
+            print(f"commit não confirmado ({e.args[0].name()}); lote será relido", flush=True)
         if a.atraso_ms:
             time.sleep(a.atraso_ms / 1000)
         if time.time() - ultimo_log >= 5:

@@ -1,0 +1,32 @@
+{
+  "maquina": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel · Windows-11-10.0.26200-SP0",
+  "clientes": 4,
+  "sem_cache": {
+    "fase": "sem_cache",
+    "requisicoes": 120,
+    "erros": 0,
+    "duracao_s": 27.95,
+    "req_por_s": 4.3,
+    "media_ms": 928.2,
+    "p50_ms": 562.9,
+    "p95_ms": 3041.4,
+    "p99_ms": 3923.7,
+    "hits": 0,
+    "misses": 120
+  },
+  "com_cache": {
+    "fase": "com_cache",
+    "requisicoes": 600,
+    "erros": 0,
+    "duracao_s": 31.66,
+    "req_por_s": 19.0,
+    "media_ms": 208.8,
+    "p50_ms": 87.2,
+    "p95_ms": 576.7,
+    "p99_ms": 2294.5,
+    "hits": 600,
+    "misses": 0
+  },
+  "redis_hit_rate": 0.8333,
+  "documentos_indexados": 440
+}
