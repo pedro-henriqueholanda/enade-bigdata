@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Busca ENADE</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<style>
+ :root{--bg:#f6f7f9;--card:#fff;--tx:#1d2330;--mut:#667085;--pri:#1f5fbf;--bd:#dde1e8}
+ *{box-sizing:border-box} body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+ header{background:var(--pri);color:#fff;padding:10px 20px;display:flex;gap:16px;align-items:center;justify-content:space-between}
+ main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:1fr 280px;gap:16px}
+ @media(max-width:800px){main{grid-template-columns:1fr}}
+ .card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:12px}
+ input,select,button{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px}
+ button{background:var(--pri);color:#fff;border:0;cursor:pointer} button.sec{background:#eef1f6;color:var(--tx)}
+ .filtros{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+ .meta{color:var(--mut);font-size:13px} mark{background:#ffe58a}
+ .alt{margin:2px 0 2px 12px} .gab{color:#0a7a3d;font-weight:600}
+ .anul{color:#b42318;font-weight:600} pre.mermaid{background:#fafbfc}
+ #login{max-width:320px;margin:60px auto} #login input{display:block;width:100%;margin-bottom:8px}
+ .erro{color:#b42318}
+</style>
+</head>
+<body>
+<div id="login" class="card">
+  <h2>Entrar</h2>
+  <input id="usr" placeholder="usuário" autocomplete="username">
+  <input id="pwd" type="password" placeholder="senha" autocomplete="current-password">
+  <button id="entrar">Entrar</button> <span id="loginErro" class="erro"></span>
+</div>
+<div id="app" hidden>
+<header><strong>Busca ENADE</strong><span><span id="quem"></span> <button class="sec" id="sair">Sair</button></span></header>
+<main>
+ <section>
+  <div class="filtros">
+   <input id="q" placeholder="ex.: ética, banco de dados..." size="28">
+   <input id="curso" placeholder="curso" size="12">
+   <input id="ano" placeholder="ano" size="6">
+   <select id="tipo_questao"><option value="">tipo de questão</option><option>objetiva</option><option>discursiva</option></select>
+   <select id="tipo_prova"><option value="">FG/CE</option><option>FG</option><option>CE</option></select>
+   <input id="competencia" placeholder="competência" size="14">
+   <button id="buscar">Buscar</button>
+  </div>
+  <div id="resumo" class="meta"></div>
+  <div id="res"></div>
+  <div><button class="sec" id="ant">‹</button> <span id="pg"></span> <button class="sec" id="prox">›</button></div>
+ </section>
+ <aside>
+  <div class="card"><strong>Lista (carrinho)</strong> <span id="ncar" class="meta"></span>
+    <div id="car"></div>
+    <div id="exp" hidden><button class="sec" id="expj">JSON</button> <button class="sec" id="expp">PDF</button>
+    <label class="meta"><input type="checkbox" id="comgab"> com gabarito</label></div>
+    <button class="sec" id="limpar">Limpar</button></div>
+  <div class="card" id="painel" hidden><strong>Painel (professor)</strong><div id="agg" class="meta"></div></div>
+ </aside>
+</main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let token=null,perfil=null,pagina=1,paginas=1;
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+// o highlight vem do servidor já escapado, só com <mark>; texto sem highlight é escapado aqui
+async function api(path,opt={}){
+  const r=await fetch(path,{...opt,headers:{...(opt.headers||{}),'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})}});
+  if(r.status===401&&token){sair();throw new Error('Sessão expirada')}
+  return r;
+}
+$('entrar').onclick=async()=>{
+  const r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({usuario:$('usr').value,senha:$('pwd').value})});
+  if(!r.ok){$('loginErro').textContent='Credenciais inválidas';return}
+  const d=await r.json();token=d.token;perfil=d.perfil;
+  try{sessionStorage.setItem('tk',token+'|'+perfil+'|'+d.usuario)}catch(e){}
+  iniciar(d.usuario);
+};
+function iniciar(u){
+  $('login').hidden=true;$('app').hidden=false;$('quem').textContent=u+' ('+perfil+')';
+  $('exp').hidden=perfil!=='professor';$('painel').hidden=perfil!=='professor';
+  mermaid.initialize({startOnLoad:false});
+  carrinho();if(perfil==='professor')painel();buscar(1);
+}
+function sair(){token=null;try{sessionStorage.removeItem('tk')}catch(e){};location.reload()}
+$('sair').onclick=async()=>{try{await api('/auth/logout',{method:'POST'})}catch(e){};sair()};
+function params(p){
+  const u=new URLSearchParams();
+  for(const k of ['q','curso','ano','tipo_questao','tipo_prova','competencia']){const v=$(k).value.trim();if(v)u.set(k,v)}
+  u.set('pagina',p);u.set('tamanho',10);return u;
+}
+async function buscar(p=1){
+  pagina=p;const r=await api('/questoes?'+params(p));
+  if(!r.ok){$('res').innerHTML='<p class="erro">Erro '+r.status+'</p>';return}
+  const d=await r.json();paginas=d.paginas||1;
+  $('resumo').textContent=d.total+' questões · cache: '+r.headers.get('X-Cache')+' · '+r.headers.get('X-Tempo-ms')+' ms';
+  $('pg').textContent=pagina+' / '+paginas;
+  $('res').innerHTML=d.itens.map(card).join('')||'<p class="meta">Nada encontrado.</p>';
+  document.querySelectorAll('.add').forEach(b=>b.onclick=()=>adicionar(b.dataset.id));
+  renderMidia($('res'));
+}
+function campo(i,nome){const h=i.destaque&&i.destaque[nome];return h?h[0]:esc(nome.includes('.')?(i.alternativas||{})[nome.split('.')[1]]:i[nome])}
+function card(i){
+  const alts=Object.keys(i.alternativas||{}).sort().map(l=>`<div class="alt"><b>${l})</b> ${campo(i,'alternativas.'+l)}</div>`).join('');
+  const gab=perfil==='professor'&&i.gabarito?`<div class="gab">Gabarito: ${esc(i.gabarito)}</div>`:'';
+  return `<div class="card"><div class="meta">${esc(i.ano)} · ${esc(i.curso)} · ${esc(i.tipo_prova)} · Q${esc(i.numero)} · ${esc(i.tipo_questao)}
+   ${i.anulada?'<span class="anul">ANULADA</span>':''} · fonte: ${esc(i.pdf_origem)} p.${esc(i.pagina)}</div>
+   ${i.texto_base?`<p>${campo(i,'texto_base')}</p>`:''}<p>${campo(i,'enunciado')}</p>${alts}${gab}
+   <button class="add sec" data-id="${esc(i.id)}">+ lista</button></div>`;
+}
+function renderMidia(el){
+  try{renderMathInElement(el,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false})}catch(e){}
+  el.querySelectorAll('pre.mermaid').forEach(n=>{try{mermaid.run({nodes:[n]})}catch(e){}});
+}
+$('buscar').onclick=()=>buscar(1);
+for(const k of ['q','curso','ano','competencia'])$(k).onkeydown=e=>{if(e.key==='Enter')buscar(1)};
+$('ant').onclick=()=>pagina>1&&buscar(pagina-1);
+$('prox').onclick=()=>pagina<paginas&&buscar(pagina+1);
+async function carrinho(){
+  const d=await (await api('/carrinho')).json();
+  $('ncar').textContent='('+d.total+')';
+  $('car').innerHTML=d.questoes.map(id=>`<div class="meta">${esc(id)} <a href="#" data-id="${esc(id)}" class="rm">remover</a></div>`).join('');
+  document.querySelectorAll('.rm').forEach(a=>a.onclick=async e=>{e.preventDefault();await api('/carrinho/'+a.dataset.id,{method:'DELETE'});carrinho()});
+}
+async function adicionar(id){await api('/carrinho',{method:'PUT',body:JSON.stringify({questao_id:id})});carrinho()}
+$('limpar').onclick=async()=>{await api('/carrinho',{method:'DELETE'});carrinho()};
+async function baixar(fmt){
+  const r=await api('/carrinho/exportar?formato='+fmt+'&com_gabarito='+$('comgab').checked);
+  if(!r.ok){alert('Erro '+r.status+': '+((await r.json()).detail||''));return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='simulado.'+fmt;a.click();
+}
+$('expj').onclick=()=>baixar('json');$('expp').onclick=()=>baixar('pdf');
+async function painel(){
+  const r=await api('/agregacoes');if(!r.ok)return;const d=await r.json();
+  $('agg').innerHTML='<p>Total: '+d.total+'</p><b>Por curso</b><br>'+d.por_curso.map(x=>esc(x.chave)+': '+x.total).join('<br>')+
+   '<br><b>Por ano</b><br>'+d.por_ano.map(x=>x.chave+': '+x.total).join('<br>');
+}
+try{const s=sessionStorage.getItem('tk');if(s){const [t,p,u]=s.split('|');token=t;perfil=p;api('/auth/eu').then(r=>r.ok?iniciar(u):sair())}}catch(e){}
+</script>
+</body>
+</html>
