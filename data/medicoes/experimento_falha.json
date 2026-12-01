@@ -1,0 +1,79 @@
+{
+  "esperado": 440,
+  "final": 440,
+  "apos_republicar": 440,
+  "ok": true,
+  "linha_do_tempo": [
+    {
+      "t_s": 1.5,
+      "evento": "inicio",
+      "documentos_unicos": 440,
+      "topico": "questoes.exp090034"
+    },
+    {
+      "t_s": 28.7,
+      "evento": "producer_terminou"
+    },
+    {
+      "t_s": 37.5,
+      "evento": "consumidor_morto",
+      "indexados_no_momento": 120
+    },
+    {
+      "t_s": 40.6,
+      "evento": "apos_queda",
+      "indexados": 140,
+      "observacao": "nada é indexado enquanto o consumidor está fora"
+    },
+    {
+      "t_s": 40.6,
+      "evento": "consumidor_religado"
+    },
+    {
+      "t_s": 102.0,
+      "evento": "elasticsearch_parado"
+    },
+    {
+      "t_s": 364.2,
+      "evento": "elasticsearch_de_volta",
+      "saudavel": true,
+      "indisponivel_s": 262
+    },
+    {
+      "t_s": 364.3,
+      "evento": "consumidor_terminou",
+      "codigo": 0
+    },
+    {
+      "t_s": 377.9,
+      "evento": "retomada_extra",
+      "numero": 1,
+      "indexados": null
+    },
+    {
+      "t_s": 474.3,
+      "evento": "resultado_falhas",
+      "indexados": 440,
+      "esperado": 440,
+      "retomadas_extras": 1,
+      "perdidos": 0,
+      "duplicados": 0
+    },
+    {
+      "t_s": 476.2,
+      "evento": "republicado_tudo"
+    },
+    {
+      "t_s": 514.6,
+      "evento": "resultado_idempotencia",
+      "indexados_antes": 440,
+      "indexados_depois": 440,
+      "duplicados": 0
+    },
+    {
+      "t_s": 514.6,
+      "evento": "veredito",
+      "ok": true
+    }
+  ]
+}
