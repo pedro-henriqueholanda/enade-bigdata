@@ -29,9 +29,9 @@ def acoes():
 
 
 def main():
-    es = Elasticsearch(ES_URL)
+    es = Elasticsearch(ES_URL, request_timeout=120, retry_on_timeout=True, max_retries=5)
     t0 = time.perf_counter()
-    ok, erros = helpers.bulk(es, acoes(), chunk_size=200, raise_on_error=False)
+    ok, erros = helpers.bulk(es, acoes(), chunk_size=100, raise_on_error=False, request_timeout=120)
     dt = time.perf_counter() - t0
     es.indices.refresh(index=ES_INDICE)
     print(f"indexados: {ok} | erros: {len(erros)} | {dt:.1f}s | {ok / dt:.0f} docs/s")
