@@ -60,7 +60,7 @@ python -m pytest tests     # API e LDAP simulados; não precisa de Docker
 ```
 
 ## Segurança
-Nenhuma credencial é versionada: `.env`, chaves e `keytabs` estão no `.gitignore`; use `.env.example` como modelo.
+Nenhuma credencial é versionada: `.env`, chaves e `keytabs` estão no `.gitignore`.
 
 ## Estrutura
 `ingestao/` coleta, extração, produtor · `consumer/` consumidor Kafka→ES · `infra/` índice ·
