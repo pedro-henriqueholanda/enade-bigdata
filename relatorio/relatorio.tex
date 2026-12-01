@@ -1,0 +1,215 @@
+\documentclass[12pt]{article}
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\IfFileExists{brazilian.ldf}{\usepackage[brazilian]{babel}}{%
+  % ambiente sem babel-portuges: define os rótulos manualmente
+  \renewcommand{\figurename}{Figura}\renewcommand{\tablename}{Tabela}%
+  \renewcommand{\abstractname}{Resumo}\renewcommand{\refname}{Referências}}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.misc}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,frame=single,xleftmargin=0pt}
+\sloppy
+% Marca visível de item a completar antes da entrega (remover todos)
+\newcommand{\pendente}[1]{\textcolor{red}{[PENDENTE: #1]}}
+
+\title{Plataforma distribuída de busca sobre o acervo de provas do ENADE: extração, Kafka, Elasticsearch, Redis e controle de acesso com LDAP}
+\author{Pedro Henrique Holanda de Oliveira Bezerra}
+\address{Centro Universitário Católica de Quixadá (UniCatólica) -- Sistemas de Informação\\
+Disciplina de Big Data -- Prof. Me. Décio Aguiar -- Quixadá, CE -- Brasil\\
+Repositório: \url{https://github.com/pedro-henriqueholanda/enade-bigdata}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este trabalho descreve o projeto e a implementação de uma plataforma de busca sobre provas do ENADE, composta por extração de PDFs, mensageria com Apache Kafka, índice distribuído no Elasticsearch, API REST com cache em Redis, cliente web e controle de acesso por perfis via LDAP. Foram baixados 678 PDFs (2012--2019 completos) e extraídas 8.674 questões de 219 provas, cada uma como documento próprio, com rastreabilidade ao PDF e à página. A ingestão pelo Kafka atingiu 85,7 documentos/s e, num experimento com queda abrupta do consumidor e indisponibilidade do Elasticsearch por 262 s, indexou 440 de 440 documentos, sem perda e sem duplicata. Com cache, a mediana no servidor foi de 5,3~ms contra 186~ms sem cache. Todas as medições foram feitas em um notebook com 3,8~GB de RAM; parte das metas de latência de referência não foi atingida, e o texto discute os motivos. Registra-se também o que ficou fora do escopo, incluindo a autenticação Kerberos.
+
+\vspace{0.5em}\noindent\textbf{Abstract.} This work presents a distributed search platform over ENADE exam PDFs: extraction, Apache Kafka messaging, Elasticsearch indexing, a REST API with Redis caching, a web client and LDAP-based role access control. We downloaded 678 PDFs and extracted 8,674 questions from 219 exams. Kafka ingestion reached 85.7 docs/s and, after killing the consumer and taking Elasticsearch down for 262 s, all 440 of 440 documents in that run were indexed with no loss and no duplicates. With caching, server-side median latency was 5.3~ms versus 186~ms without. All measurements ran on a 3.8~GB laptop; some reference latency goals were not met, and we discuss why. Kerberos authentication is out of scope.
+\end{abstract}
+
+\section{Introdução}
+O ENADE acumula provas, gabaritos e padrões de resposta em PDFs heterogêneos, o que dificulta consultar, por exemplo, todas as questões sobre ética de cursos diferentes. O objetivo é tornar esse acervo pesquisável, performático e seguro, seguindo as cinco camadas do enunciado: ingestão, Kafka, Elasticsearch, API/Redis e cliente web, com autenticação e perfis (estudante e professor) como camada transversal.
+
+O trabalho foi desenvolvido individualmente. As decisões de topologia (nós, partições, shards, réplicas) são justificadas ao longo do texto, e cada afirmação de desempenho cita uma medição reproduzível pelos scripts do repositório (\texttt{scripts/}). A seção~\ref{sec:lic} lista o que não foi concluído.
+
+\section{Arquitetura}\label{sec:arq}
+A Figura~\ref{fig:arq} mostra o fluxo. Um produtor lê os JSONL gerados pela extração e publica cada questão no tópico \texttt{questoes} do Kafka. Um consumidor valida e indexa em lote no Elasticsearch, enviando mensagens inválidas ao tópico \texttt{questoes.erros} (DLQ). A API consulta o Elasticsearch, guarda respostas e sessões no Redis e autentica usuários no OpenLDAP. Tudo executa em Docker Compose (Kafka, Elasticsearch, Kibana, Redis, Redis Insight, OpenLDAP e API).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=0.55cm and 0.55cm,
+  box/.style={draw, rounded corners=2pt, minimum height=0.8cm, minimum width=1.7cm, align=center, fill=gray!8},
+  arr/.style={-{Latex[length=1.6mm]}, thick}]
+\node[box] (pdf) {PDFs\\INEP};
+\node[box, right=of pdf] (ext) {Extração\\pdfplumber};
+\node[box, right=of ext] (kaf) {Kafka\\3 partições};
+\node[box, right=of kaf] (es) {Elastic-\\search};
+\node[box, below=0.9cm of es] (api) {API\\FastAPI};
+\node[box, left=of api] (red) {Redis};
+\node[box, left=of red] (ldap) {OpenLDAP};
+\node[box, below=0.9cm of api] (web) {Cliente\\web};
+\node[box, above=0.9cm of kaf, fill=orange!15] (dlq) {DLQ\\questoes.erros};
+\draw[arr] (pdf)--(ext); \draw[arr] (ext)--(kaf); \draw[arr] (kaf)--(es);
+\draw[arr] (es)--(api); \draw[arr, <->] (api)--(red); \draw[arr, <->] (api)--(ldap);
+\draw[arr] (api)--(web); \draw[arr, dashed] (kaf)--(dlq);
+\end{tikzpicture}
+\caption{Fluxo de dados. O consumidor lê do Kafka e escreve no Elasticsearch; mensagens inválidas vão para a DLQ (tracejado).}\label{fig:arq}
+\end{figure}
+
+\paragraph{Topologia e justificativa.} Todos os serviços rodam em um único nó, por limitação do ambiente de laboratório (um notebook de 3,8~GB). O Kafka opera em modo KRaft com um broker, tópico \texttt{questoes} com \textbf{3 partições} e fator de replicação 1 (confirmado com \texttt{kafka-topics.sh --describe}). As três partições não aceleram um único broker, mas permitem até três consumidores do mesmo grupo em paralelo e preservam a ordem por chave (a chave é o id do documento). A DLQ tem uma partição, pois o volume esperado de erros é baixo. O índice tem \textbf{3 shards e 0 réplicas}: o volume (440 documentos) não exige particionar, mas três shards permitem crescer horizontalmente adicionando nós sem reindexar, e réplicas só trariam benefício com mais de um nó (em um nó elas ficariam não alocadas). Em produção, o ajuste natural é 3 brokers com fator de replicação 3 e 1 réplica por shard.
+
+\section{Coleta e Engenharia de Dados}
+\paragraph{Coleta (RF01).} Um coletor (\texttt{ingestao/coleta/coletar.py}) lê as URLs do portal do INEP, classifica cada arquivo em prova, gabarito ou padrão de resposta pelo caminho da URL e grava o resultado em \texttt{manifest.csv}. A Tabela~\ref{tab:acervo} mostra o volume: 678 PDFs baixados de 2012 a 2019 e 21 padrões de resposta de 2023; 485 arquivos de 2021 em diante falharam no download (a falha foi atribuída a diferenças de protocolo \texttt{http}/\texttt{https}, e um \textit{fallback} foi implementado, mas não foi reexecutado até a data deste texto).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+Ano & Provas & Gabaritos & Padrões de resp. & Total\\
+\midrule
+2012 & 17 & 17 & 17 & 51\\
+2013 & 17 & 17 & 17 & 51\\
+2014 & 41 & 41 & 41 & 123\\
+2015 & 26 & 26 & 26 & 78\\
+2016 & 18 & 18 & 18 & 54\\
+2017 & 44 & 44 & 44 & 132\\
+2018 & 27 & 27 & 27 & 81\\
+2019 & 29 & 29 & 29 & 87\\
+2023 & 0 & 0 & 21 & 21\\
+\midrule
+Total & 219 & 219 & 240 & 678\\
+\bottomrule
+\end{tabular}
+\caption{PDFs baixados com sucesso, por ano e tipo (fonte: \texttt{manifest.csv}). Os 485 downloads que falharam (2021 em diante) não estão incluídos.}\label{tab:acervo}
+\end{table}
+
+\paragraph{Segmentação (RF02, RF03, RF06).} A extração usa pdfplumber. As provas têm duas colunas, então o texto de cada página é lido por coluna (detecção pela posição horizontal das palavras), e a numeração (``QUESTÃO n'') delimita cada questão em texto-base, enunciado e alternativas A--E. Provas com fonte Calibri embutida produzem texto com códigos de glifo (CID) em vez de letras; um mapa (\texttt{calibri\_cid.json}) os converte. O gabarito é pareado a partir do PDF de gabarito; questões anuladas recebem \texttt{anulada=true} e permanecem no índice (RF03). Cada documento guarda \texttt{pdf\_origem} e \texttt{pagina} (RF06). O \texttt{\_id} é o SHA-1 (16 hexadecimais) de ano, arquivo, tipo e número, o que torna o reprocessamento idempotente (RF10).
+
+\paragraph{Escopo extraído e qualidade.} A extração cobre as 219 provas baixadas (todos os cursos, 2012 a 2019) e gerou 8.675 questões (8.674 identificadores distintos; um número repetido dentro do próprio arquivo é sobrescrito pelo \texttt{\_id} determinístico), das quais 7.661 objetivas e 1.014 discursivas. Foram detectadas 129 questões anuladas e 58 marcadas como suspeitas pelo extrator (campo \texttt{suspeita}); 7.531 objetivas têm gabarito pareado e as demais são as anuladas. Os códigos de glifo desconhecidos somam 5.139 de 5,85 milhões (0,09\%). \textbf{Taxa de acerto por amostragem (RNF03).} A amostra de 50 questões (semente fixa 42, \texttt{amostra.py}), sorteada entre as 440 questões de computação e Direito, foi conferida item a item contra as páginas dos PDFs, em três critérios: segmentação, alternativas e gabarito. Na primeira rodada, a \textbf{segmentação} acertou 48 de 50 (96\%) e o \textbf{gabarito} 45 de 45 objetivas (100\%), mas as \textbf{alternativas} só 10 de 45 (22\%): o rodapé da página (número e título do curso) ficava colado à alternativa E, e as ligaduras ``fl'' e ``fi'' (e, em um mapa de glifos, as letras F e G) saíam trocadas, o que prejudicava a busca por termos como ``fluxo''. Corrigimos o extrator (remoção do rodapé antes do corte em colunas e correção do mapa de glifos) e reprocessamos todo o acervo; uma verificação automática de vazamento de rodapé nas 45 objetivas da amostra passou de 10 para 45 questões limpas e, no acervo todo, de 248 para 4 alternativas suspeitas entre 385 objetivas do conjunto original (as 4 restantes são código ou símbolos legítimos). Essa segunda medida detecta apenas o vazamento do rodapé; as alternativas não foram reinspecionadas visualmente. Limitações conhecidas: símbolos matemáticos (como $\geq$, $\forall$) e figuras não são extraídos de alguns PDFs de 2014, e quadros e gráficos aparecem como texto solto.
+
+\paragraph{Mídia não textual (RF04) e metadados (RF05).} \textbf{Não concluídos.} O campo \texttt{tem\_midia} não é confiável (a detecção de imagens não distingue figuras de ornamentos do PDF), e \texttt{competencias} e \texttt{objetos\_conhecimento} ficam vazios: a associação exige o mapeamento das matrizes de referência de cada curso, que não foi feito no prazo. Por isso, a agregação por competência existe na API, mas não tem dados. Imagens e fórmulas não são convertidas (RF04). Como não houve uso de LLM no pipeline, não há custo nem taxa de erro de modelo a declarar.
+
+\section{Ingestão Kafka e Elasticsearch}
+\paragraph{Produtor.} Idempotente (\texttt{enable.idempotence}, \texttt{acks=all}), compressão lz4 e chave igual ao id do documento. Linhas malformadas dos JSONL vão à DLQ em vez de abortar o envio.
+
+\paragraph{Consumidor.} Consome em lotes (200 mensagens), valida cada uma contra o esquema e indexa com \textit{bulk}. O \textit{offset} só é confirmado (commit manual) depois que o lote foi indexado e os erros foram à DLQ; se o consumidor cai antes, o lote é relido (entrega ao menos uma vez), e o \texttt{\_id} determinístico evita duplicatas. Com o Elasticsearch fora do ar, o lote é repetido com espera exponencial (1 s até 30 s), sem commit. Falhas de commit por perda de sessão do grupo, e de medição de lag, são toleradas: o lote é relido depois.
+
+\paragraph{Mapping (Seção de modelagem).} O índice usa \texttt{dynamic: strict}, de modo que campos inesperados são rejeitados e vão à DLQ. Campos de filtro (curso, ano, tipo de questão, grau, tipo de prova, gabarito, competências) são \textit{keyword} ou inteiros. Texto-base, enunciado e alternativas A--E usam o analisador \texttt{pt\_index} (tokenizador padrão, \textit{lowercase}, \textit{stop} \texttt{\_brazilian\_}, \textit{asciifolding} e \textit{stemmer} \texttt{brazilian}). A busca usa \texttt{pt\_search}, que acrescenta um filtro de sinônimos (\textit{synonym\_graph}) \emph{somente na consulta}; isso permite alterar o dicionário sem reindexar e evita inflar o índice. O dicionário agrupa, por exemplo, ``ética, moral, deontologia'', e é isso que viabiliza a busca interdisciplinar (RF14): uma consulta por ``ética'' encontra questões de Direito e de Sistemas de Informação que usam ``moral'' ou ``deontologia''.
+
+\section{Busca e API}
+A API (FastAPI) expõe as rotas da Tabela~\ref{tab:rotas}, documentadas automaticamente em \texttt{/docs} (OpenAPI), com códigos HTTP coerentes (200, 201, 204, 401, 403, 404, 409, 422, 503).
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Rota & Perfil & Função\\
+\midrule
+\texttt{POST /auth/login} & público & sessão (token no Redis)\\
+\texttt{GET /questoes} & ambos & busca, filtros, paginação, \textit{highlight}\\
+\texttt{GET /questoes/\{id\}} & ambos & uma questão\\
+\texttt{GET /agregacoes} & professor & por curso, ano, competência\\
+\texttt{/carrinho} (GET/PUT/DELETE) & ambos & lista de questões da sessão\\
+\texttt{GET /carrinho/exportar} & professor & JSON ou PDF\\
+\texttt{POST /cache/invalidar} & professor & invalida cache\\
+\texttt{GET /saude} & público & verificação de ES e Redis\\
+\texttt{GET /metricas} & professor & \textit{hit rate}, documentos\\
+\bottomrule
+\end{tabular}
+\caption{Rotas da API e perfis autorizados.}\label{tab:rotas}
+\end{table}
+
+A busca usa \texttt{multi\_match} em enunciado (peso 3), texto-base (peso 2) e alternativas, com \texttt{minimum\_should\_match} de 60\%, filtros combináveis (RF12) como cláusulas \texttt{filter} (que não afetam a relevância e são cacheáveis pelo Elasticsearch), paginação por \texttt{from}/\texttt{size} (máximo de 50 por página) e \textit{highlight} com \texttt{<mark>} e codificação HTML (RF16). As agregações (RF15) retornam distribuição por curso, por ano e por tipo de questão, e um histograma por ano com sub-agregação por competência. Como o campo de competências está vazio, o histograma por competência existe na API mas retorna sem dados (ver limitações).
+
+O cliente web (HTML e JavaScript, servido pela própria API) oferece login, busca com filtros, destaque, carrinho, exportação e painel; KaTeX e Mermaid foram incluídos para fórmulas e diagramas quando houver conteúdo convertido.
+
+\section{Cache e Sessão}
+\paragraph{Cache (RF18).} Respostas de busca e agregações são guardadas no Redis com chave composta por tipo, versão do cache e \textit{hash} SHA-1 dos parâmetros, e expiração (TTL) de 300 s. A invalidação (\texttt{POST /cache/invalidar}) incrementa a versão, o que descarta todas as entradas de uma vez sem varrer chaves; as antigas expiram pelo TTL. Isso deve ser chamado após cada nova ingestão. O cache guarda a resposta completa e o gabarito é removido na saída para o perfil estudante, para que um único registro sirva aos dois perfis sem vazamento. Contadores \texttt{cache:hits} e \texttt{cache:misses} dão o \textit{hit rate}. O Redis foi limitado a 128~MB com política \texttt{allkeys-lru}.
+
+\paragraph{Sessão e carrinho (RF19).} O login gera um token opaco guardado no Redis com expiração de 1 h. O carrinho é um conjunto Redis por usuário (\texttt{carrinho:<usuário>}), isolado entre usuários (coberto por teste automatizado).
+
+\section{Segurança}
+\paragraph{LDAP (RF23, RF24).} O OpenLDAP mantém a árvore \texttt{dc=enade,dc=local} com \texttt{ou=pessoas} (um \texttt{uid} por usuário) e \texttt{ou=grupos}, com os grupos \texttt{cn=professores} e \texttt{cn=estudantes} (\texttt{groupOfNames}). O login faz \textit{bind} com a senha do usuário; em seguida, uma conta de serviço consulta o grupo para definir o perfil (o ACL padrão do OpenLDAP impede que um usuário comum leia os grupos, o que nos levou a separar a verificação de senha da consulta de grupo). Nomes de usuário com caracteres especiais de DN são recusados e \textit{bind} anônimo (senha vazia) não vale como login. Senhas não ficam no repositório: o script \texttt{security/ldap/semear.py} cria os usuários a partir de variáveis do \texttt{.env}.
+
+\paragraph{Perfis e negação (RF24, RF25).} O estudante busca sem receber o gabarito; o professor vê o gabarito, o painel analítico, a exportação e as métricas. Uma rota restrita acessada por estudante retorna \textbf{403}, e sem token retorna 401. Isso é coberto por testes automatizados (\texttt{tests/test\_api.py}) e será demonstrado no vídeo. A evidência, obtida por requisições reais à aplicação em teste automatizado, é: \texttt{GET /agregacoes} com token de estudante $\rightarrow$ \texttt{403 \{"detail":"Acesso restrito ao perfil professor."\}}; com token de professor $\rightarrow$ \texttt{200}; sem token $\rightarrow$ \texttt{401 \{"detail":"Token ausente. Faça login em /auth/login."\}}.
+
+\paragraph{Kerberos (RF22).} \textbf{Não implementado.} A autenticação e a autorização dos usuários finais usam LDAP com bind do usuário e verificação de grupo, que cobrem o controle de acesso por perfil exigido pela API. O Kerberos entre serviços exigiria um KDC, \textit{principals} e \textit{keytabs}, SASL/GSSAPI no Kafka e, no Elasticsearch, o realm Kerberos, que depende de licença paga ou de \textit{trial}. Somar um KDC aos serviços já existentes não cabe nos 3,8~GB do ambiente, e uma configuração parcial colocaria em risco o pipeline que funciona. Os serviços internos usam senha (Elasticsearch e Redis) e rede isolada do Compose, o que é uma limitação de segurança assumida.
+
+\section{Avaliação Experimental}
+\paragraph{Ambiente.} Todas as medições foram feitas na mesma máquina: notebook com processador Intel (6 processadores lógicos), \textbf{3,8~GB de RAM} e Windows~11, com Docker Desktop (WSL2) limitado a 2,5~GB. Kafka, Elasticsearch, Redis, OpenLDAP e API rodaram juntos, e o cliente de teste também. Isso é um ambiente \textbf{muito restrito}, e os números devem ser lidos nesse contexto.
+
+\paragraph{Vazão de ingestão (RNF02).} O consumidor indexou as 440 questões do primeiro lote em 5,13~s: \textbf{85,7 docs/s}, com \textit{lag} zerado ao final. O acervo completo (8.674 questões) foi carregado depois por carga direta em lote (\texttt{ingestao/carga\_direta.py}), que usa as mesmas validações e o mesmo \texttt{\_id}, a 91 a 289~docs/s conforme a memória livre da máquina, sem erros e sem duplicatas; o caminho oficial pelo Kafka foi medido e testado com o primeiro lote de 440 questões. O produtor publicou 440 mensagens entre 1,4~s e 4,7~s (93 a 583 msg/s, conforme a carga da máquina).
+
+\paragraph{Resiliência (RF09, RF10, RNF04).} O experimento (\texttt{scripts/experimento\_falha.py}) usa um tópico novo e um índice recriado. A Tabela~\ref{tab:falha} resume a linha do tempo. O consumidor foi morto à força (\textit{kill}) com 120 documentos indexados; nesse instante havia um lote já enviado ao Elasticsearch, mas ainda sem commit, e o índice chegou a 140. Ao religar, o grupo retomou do último \textit{offset} confirmado, relendo esse lote; como o \texttt{\_id} é determinístico, não houve duplicata. Com o Elasticsearch parado por 262~s, o consumidor tentou de novo com espera exponencial, sem perder nada. Ao final, \textbf{440 de 440} documentos, \textbf{0 perdidos, 0 duplicados}. Houve uma limitação: após a volta do Elasticsearch, o consumidor perdeu a sessão do grupo (\textit{session timeout} de 45~s, causado por lentidão da máquina) e encerrou; foi necessária \textbf{uma retomada adicional} para completar. Em seguida, a republicação das 440 mensagens manteve 440 documentos, confirmando a idempotência.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{rl}
+\toprule
+t (s) & Evento\\
+\midrule
+28,7 & produtor termina (440 mensagens no tópico)\\
+37,5 & consumidor morto à força (120 indexados)\\
+40,6 & consumidor religado (índice em 140)\\
+102,0 & Elasticsearch parado\\
+364,2 & Elasticsearch de volta (262 s fora)\\
+377,9 & retomada adicional do consumidor\\
+474,3 & 440 indexados, 0 perdidos, 0 duplicados\\
+514,6 & republicação: continua 440 (idempotência)\\
+\bottomrule
+\end{tabular}
+\caption{Linha do tempo do experimento de falha (\texttt{experimento\_falha.json}).}\label{tab:falha}
+\end{table}
+
+\paragraph{Latência de busca e cache (RNF01).} O teste (\texttt{scripts/teste\_carga.py}) usa 2 clientes simultâneos sobre o índice completo (8.674 documentos). Na fase sem cache, 120 consultas distintas (todas \textit{miss}); na fase com cache, as mesmas repetidas 5 vezes (600 consultas, 594 \textit{hits}). Além da latência vista pelo cliente, registramos o tempo medido dentro da API (cabeçalho \texttt{X-Tempo-ms}), que exclui o custo de rede, do \textit{proxy} de portas do Docker e do próprio cliente. A Figura~\ref{fig:lat} e a Tabela~\ref{tab:lat} mostram os resultados. O cache reduziu a mediana no servidor de 186~ms para 5,3~ms (cerca de 35 vezes) e elevou a vazão de 1,6 para 38~req/s, com \textit{hit rate} de 82,5\% (594 acertos em 720 consultas, pois a fase sem cache conta como \textit{miss}). Contra as metas de referência, \textbf{com cache} o p50 do cliente (36,6~ms) e o p95 medido no servidor (23,9~ms) ficam abaixo de 50~ms, mas o p95 visto pelo cliente (111~ms) não; \textbf{sem cache} a meta de 500~ms de p95 não foi atingida (9.386~ms no cliente e 2.087~ms no servidor), e 6 das 120 consultas (5\%) falharam, compatível com sobrecarga do Elasticsearch por falta de memória.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.78\textwidth]{figs/latencia.pdf}
+\caption{Latência da busca vista pelo cliente (2 clientes, 8.674 documentos). Eixo vertical em escala logarítmica; linhas tracejadas indicam as metas de referência.}\label{fig:lat}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Cliente (ms)} & \multicolumn{2}{c}{Servidor (ms)} & & \\
+Fase & p50 & p95 & p99 & p50 & p95 & req/s & erros\\
+\midrule
+Sem cache & 252,6 & 9385,8 & 12347,6 & 186,2 & 2086,8 & 1,6 & 6\\
+Com cache & 36,6 & 111,4 & 291,9 & 5,3 & 23,9 & 38,4 & 0\\
+\bottomrule
+\end{tabular}
+\caption{Percentis de latência (720 requisições, 2 clientes).}\label{tab:lat}
+\end{table}
+
+\paragraph{Discussão.} Com cache, o servidor responde em milissegundos e a diferença para o que o cliente vê (cerca de 30~ms na mediana) é custo do ambiente: o Docker Desktop no Windows, o \textit{proxy} de portas e o cliente de teste disputam 3,8~GB e 6 núcleos com o Elasticsearch. Sem cache, a cauda longa vem do Elasticsearch, que roda com \textit{heap} de 384~MB numa máquina virtual de 2,5~GB e sofre quando uma consulta nova percorre um índice de 8.674 documentos. Uma medição anterior, com 440 documentos e 4 clientes, havia dado p50 de 563~ms sem cache e 87~ms com cache; os números não são comparáveis diretamente (tamanho do índice e concorrência diferentes). Em hardware dedicado, esperamos resultados melhores, mas isso não foi medido.
+
+\section{Gargalos e Lições}
+\begin{itemize}
+\item \textbf{Memória é o gargalo dominante.} O Elasticsearch levou 262 a 274~s para voltar saudável, e o Kafka perdeu a sessão do grupo por lentidão. Reduzimos \textit{heaps}, limitamos contêineres e desligamos módulos (ML) para caber.
+\item \textbf{Endereço do broker.} Anunciar \texttt{localhost} causou atrasos por IPv6 no Windows; trocar por \texttt{127.0.0.1} resolveu.
+\item \textbf{Criação automática de tópicos.} Se o tópico não for criado explicitamente, o Kafka cria com 1 partição; o script de criação deve rodar antes do produtor e ser conferido com \texttt{--describe}.
+\item \textbf{Robustez do consumidor.} A primeira versão encerrava ao falhar o commit ou a medição de lag; o consumidor correto trata esses erros e segue, apoiando-se na idempotência.
+\item \textbf{ACL do LDAP.} A leitura de grupos exigiu uma conta de serviço.
+\end{itemize}
+
+\section{Conclusão}\label{sec:lic}
+A plataforma cobre o fluxo ponta a ponta: extração, Kafka com DLQ, Elasticsearch em português com sinônimos, API com cache e carrinho, cliente web e login por LDAP com perfis e resposta 403. O experimento de falha mostrou ausência de perda e de duplicata. \textbf{Limitações:} downloads de 2021 em diante não obtidos (485 falhas); metadados de competência, detecção de mídia e conversão de fórmulas não concluídos; Kerberos não implementado; nomes de curso seguem o rodapé de cada ano, então o mesmo curso pode aparecer com mais de uma grafia; a cauda de latência sem cache excede as metas no ambiente de 3,8~GB. A amostra de 50 questões passou de 22\% para 100\% de alternativas sem vazamento de rodapé depois da correção do extrator, medida automaticamente.
+
+\section{Divisão de Tarefas}
+Trabalho individual: o autor realizou coleta, extração, pipeline, API, segurança, experimentos e redação. 
+
+\begin{thebibliography}{9}
+\bibitem{kafka} Apache Software Foundation. \textit{Apache Kafka Documentation}, v3.8. \url{https://kafka.apache.org/documentation/}.
+\bibitem{es} Elastic. \textit{Elasticsearch Reference}, v8.15. \url{https://www.elastic.co/guide/en/elasticsearch/reference/8.15/}.
+\bibitem{redis} Redis Ltd. \textit{Redis Documentation}. \url{https://redis.io/docs/}.
+\bibitem{fastapi} Ramírez, S. \textit{FastAPI}. \url{https://fastapi.tiangolo.com/}.
+\bibitem{pdfplumber} Singer-Vine, J. \textit{pdfplumber}. \url{https://github.com/jsvine/pdfplumber}.
+\end{thebibliography}
+\end{document}

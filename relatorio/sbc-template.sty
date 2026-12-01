@@ -1,0 +1,19 @@
+% Substituto local do estilo SBC, usado apenas para compilar neste ambiente.
+% Para a entrega, troque este arquivo pelo sbc-template.sty oficial da SBC (disponivel no Overleaf).
+\ProvidesPackage{sbc-template}[2026/12/01 estilo local compativel com o modelo SBC]
+\RequirePackage[a4paper,left=3cm,right=3cm,top=3.5cm,bottom=2.5cm]{geometry}
+\RequirePackage{times}
+\RequirePackage{setspace}
+\def\@sbcaddr{}
+\newcommand{\address}[1]{\gdef\@sbcaddr{#1}}
+\renewcommand{\maketitle}{%
+  \begin{center}
+    {\Large\bfseries\@title\par}\vspace{1.2em}
+    {\large\bfseries\@author\par}\vspace{0.6em}
+    {\normalsize\itshape\@sbcaddr\par}
+  \end{center}\vspace{1em}}
+\renewcommand\section{\@startsection{section}{1}{\z@}{2.5ex plus 1ex minus .2ex}{1.5ex plus .2ex}{\large\bfseries}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{2ex plus 1ex minus .2ex}{1ex plus .2ex}{\normalsize\bfseries}}
+\renewenvironment{abstract}{\begin{center}\bfseries\abstractname\end{center}\begin{quote}\small}{\end{quote}}
+\pagestyle{plain}
+\endinput

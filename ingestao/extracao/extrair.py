@@ -73,16 +73,45 @@ def duas_colunas(page):
     return esq > 25 and dir_ > 25 and cruzam / len(ws) < 0.03
 
 
+RE_RODAPE = re.compile(r"^(\d{1,3}|\*[A-Z]?\d+\*|(?![A-Z]\.?$)(?![IVX]+\.?$)[A-ZÀ-Ú]+(\s+[A-ZÀ-Ú]+)*\.?)$")
+
+
+def sem_rodape(page):
+    """Remove da página o rodapé impresso (nº da página, título do curso, código de barras).
+
+    Uma linha é rodapé se está na faixa inferior e só tem números, código de barras
+    ou palavras em caixa alta. Feito antes do corte em colunas, senão o título,
+    que fica centrado, é partido ao meio e vaza para a última alternativa."""
+    linhas = collections.defaultdict(list)
+    for w in page.extract_words():
+        if w["top"] > page.height * 0.9:
+            linhas[round(w["top"] / 3)].append(w)
+    caixas = []
+    for ws in linhas.values():
+        if all(RE_RODAPE.match(decodificar(w["text"])[0].strip()) for w in ws):
+            caixas += [(w["x0"] - 1, w["top"] - 1, w["x1"] + 1, w["bottom"] + 1) for w in ws]
+    if not caixas:
+        return page
+    def fora(o):
+        if o.get("object_type") != "char":
+            return True
+        return not any(b[0] <= o["x0"] and o["x1"] <= b[2] and b[1] <= o["top"] and o["bottom"] <= b[3] for b in caixas)
+    return page.filter(fora)
+
+
 def ler_pagina(page):
+    original = decodificar(page.crop((0, page.height * 0.88, page.width, page.height)).extract_text() or "")[0]  # com rodapé: serve para descobrir o título do curso
+    colunas = duas_colunas(page)  # decidido com o rodapé ainda presente (como antes)
+    page = sem_rodape(page)
     inteiro = page.extract_text() or ""
-    if duas_colunas(page):
+    if colunas:
         meio = page.width / 2
         bruto = "\n".join((page.crop((x0, 0, x1, page.height)).extract_text() or "") for x0, x1 in ((0, meio), (meio, page.width)))
     else:
         bruto = inteiro
     txt, ncid, ndesc = decodificar(bruto)
     cab = decodificar("\n".join(inteiro.splitlines()[:4]))[0]
-    return RE_LIG.sub(r"\1", txt), ncid, ndesc, cab
+    return RE_LIG.sub(r"\1", txt), ncid, ndesc, cab, original
 
 
 def titulo_curso(paginas):
@@ -94,9 +123,18 @@ def titulo_curso(paginas):
             m = re.match(r"^(\d{1,2})\s+([A-ZÀ-Ú][A-ZÀ-Ú ,\-]{3,})$", ln) or re.match(r"^([A-ZÀ-Ú][A-ZÀ-Ú ,\-]{3,})\s+(\d{1,2})$", ln)
             if m:
                 t = (m.group(2) if m.group(1).isdigit() else m.group(1)).strip()
-                if not re.match(r"QUEST|RASCUNHO|FORMA|COMPONENTE|[AÁ]REA LIVRE", t, re.I):
+                if not re.match(r"QUEST|RASCUNHO|FORMA|COMPONENTE|[AÁ]REA LIVRE|TEXTO|GR[AÁ]FICO|FIGURA|TABELA|QUADRO", t, re.I):
                     c[t] += 1
-    return c.most_common(1)[0][0] if c else None
+    for t, _ in c.most_common():
+        if titulo_plausivel(t):
+            return t
+    return None  # rodapé ilegível (fonte corrompida): o curso vem do nome do arquivo
+
+
+def titulo_plausivel(t):
+    """Descarta rodapés que saíram embaralhados da fonte (ex.: 'P HPMQ QQCE')."""
+    palavras = t.split()
+    return len(t) >= 5 and any(len(p) >= 4 for p in palavras) and all(re.search(r"[AEIOUÁÉÍÓÚÂÊÔÃÕ]", p) for p in palavras if len(p) >= 3)
 
 
 def grau(*textos):
@@ -242,12 +280,13 @@ def achar_gabarito(arquivo, gabaritos):
 
 def processar(pdf, ano, gabaritos):
     with pdfplumber.open(pdf) as doc:
-        paginas, ncid, ndesc = [], 0, 0
+        paginas, originais, ncid, ndesc = [], [], 0, 0
         for i, page in enumerate(doc.pages, 1):
-            txt, a, b, cab = ler_pagina(page)
+            txt, a, b, cab, original = ler_pagina(page)
             ncid += a; ndesc += b
             paginas.append((i, txt, tem_midia(page), cab))
-    titulo = titulo_curso([p[1] for p in paginas])
+            originais.append(original)
+    titulo = titulo_curso(originais)
     gpdf = achar_gabarito(pdf, gabaritos)
     gab = ler_gabarito(gpdf) if gpdf else {}
     curso = slug(titulo) if titulo else ""
