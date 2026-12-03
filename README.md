@@ -38,8 +38,18 @@ python -m ingestao.producer.producer           # publica os JSONL no Kafka
 python -m consumer.consumer --sair-ocioso 20   # indexa no Elasticsearch
 python -m ingestao.verificar_indexacao         # deve imprimir: OK: sem perda e sem duplicata
 ```
-Os JSONL (`data/questoes/`) vêm da extração: `python ingestao/extracao/extrair.py` sobre os PDFs baixados
-por `python ingestao/coleta/coletar.py` (os PDFs não são versionados).
+Os JSONL já extraídos (8.674 questões, 219 provas de 2012 a 2019) estão versionados em `data/questoes/`,
+então basta carregá-los. Para refazer a extração a partir dos PDFs (que não são versionados):
+`python -m ingestao.coleta.coletar` e depois `python -m ingestao.extracao.extrair`.
+
+**Teste rápido sem Kafka** (poucos minutos): com Elasticsearch e Redis no ar,
+```bash
+python -m infra.elasticsearch.criar_indice
+python -m ingestao.carga_direta        # carrega as 8.674 questões
+python -m ingestao.verificar_indexacao
+```
+Se o `docker compose up` acusar nome de contêiner já em uso (`elasticsearch`, `redis`), há outro projeto
+usando os mesmos nomes: remova-o com `docker rm -f <nome>` ou pare o outro projeto.
 
 ## Usar
 - Cliente web: http://localhost:8000 · API (Swagger): http://localhost:8000/docs
@@ -51,7 +61,7 @@ por `python ingestao/coleta/coletar.py` (os PDFs não são versionados).
 ## Experimentos (resultados em `data/medicoes/`)
 ```bash
 python scripts/experimento_falha.py      # derruba consumidor e Elasticsearch; confere perda e duplicata
-python scripts/teste_carga.py --usuario prof --senha <senha> --clientes 4   # p50/p95/p99, hit rate
+python scripts/teste_carga.py --usuario prof --senha <senha> --clientes 2   # p50/p95/p99, hit rate
 ```
 
 ## Testes

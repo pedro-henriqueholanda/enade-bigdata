@@ -20,4 +20,4 @@ __pycache__/
 node_modules/
 .vscode/
 .DS_Store
-data/questoes/
+data/extracao_log.txt

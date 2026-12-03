@@ -14,6 +14,8 @@ def main():
         for linha in f.read_text(encoding="utf-8").splitlines():
             if linha.strip():
                 esperados[json.loads(linha)["id"]] += 1
+    if not esperados:
+        raise SystemExit("ERRO: nenhum JSONL em data/questoes/ (rode a extração ou baixe os dados versionados)")
     requests.post(f"{ES_URL}/{ES_INDICE}/_refresh", timeout=30)
     r = requests.get(f"{ES_URL}/{ES_INDICE}/_count", timeout=30).json()
     no_indice = r["count"]
