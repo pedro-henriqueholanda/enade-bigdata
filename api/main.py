@@ -39,7 +39,7 @@ def _redis_padrao():
 
 
 def criar_app(es=None, r=None) -> FastAPI:
-    es = es or Elasticsearch(settings.ES_URL)
+    es = es or Elasticsearch(settings.ES_URL, request_timeout=60, retry_on_timeout=True, max_retries=2)
     r = r or _redis_padrao()
     cache = Cache(r)
     indice = settings.ES_INDICE

@@ -14,11 +14,12 @@
 \usepackage{listings}
 \lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,frame=single,xleftmargin=0pt}
 \sloppy
+\urlstyle{rm}
 % Marca visível de item a completar antes da entrega (remover todos)
 \newcommand{\pendente}[1]{\textcolor{red}{[PENDENTE: #1]}}
 
 \title{Plataforma distribuída de busca sobre o acervo de provas do ENADE: extração, Kafka, Elasticsearch, Redis e controle de acesso com LDAP}
-\author{Pedro Henrique Holanda de Oliveira Bezerra}
+\author{Pedro Henrique Holanda de Oliveira Bezerra\inst{1}}
 \address{Centro Universitário Católica de Quixadá (UniCatólica) -- Sistemas de Informação\\
 Disciplina de Big Data -- Prof. Me. Décio Aguiar -- Quixadá, CE -- Brasil\\
 Repositório: \url{https://github.com/pedro-henriqueholanda/enade-bigdata}}
@@ -26,10 +27,12 @@ Repositório: \url{https://github.com/pedro-henriqueholanda/enade-bigdata}}
 \begin{document}
 \maketitle
 
-\begin{abstract}
+\begin{resumo}
 Este trabalho descreve o projeto e a implementação de uma plataforma de busca sobre provas do ENADE, composta por extração de PDFs, mensageria com Apache Kafka, índice distribuído no Elasticsearch, API REST com cache em Redis, cliente web e controle de acesso por perfis via LDAP. Foram baixados 678 PDFs (2012--2019 completos) e extraídas 8.674 questões de 219 provas, cada uma como documento próprio, com rastreabilidade ao PDF e à página. A ingestão pelo Kafka atingiu 85,7 documentos/s e, num experimento com queda abrupta do consumidor e indisponibilidade do Elasticsearch por 262 s, indexou 440 de 440 documentos, sem perda e sem duplicata. Com cache, a mediana no servidor foi de 5,3~ms contra 186~ms sem cache. Todas as medições foram feitas em um notebook com 3,8~GB de RAM; parte das metas de latência de referência não foi atingida, e o texto discute os motivos. Registra-se também o que ficou fora do escopo, incluindo a autenticação Kerberos.
+\end{resumo}
 
-\vspace{0.5em}\noindent\textbf{Abstract.} This work presents a distributed search platform over ENADE exam PDFs: extraction, Apache Kafka messaging, Elasticsearch indexing, a REST API with Redis caching, a web client and LDAP-based role access control. We downloaded 678 PDFs and extracted 8,674 questions from 219 exams. Kafka ingestion reached 85.7 docs/s and, after killing the consumer and taking Elasticsearch down for 262 s, all 440 of 440 documents in that run were indexed with no loss and no duplicates. With caching, server-side median latency was 5.3~ms versus 186~ms without. All measurements ran on a 3.8~GB laptop; some reference latency goals were not met, and we discuss why. Kerberos authentication is out of scope.
+\begin{abstract}
+This work presents a distributed search platform over ENADE exam PDFs: extraction, Apache Kafka messaging, Elasticsearch indexing, a REST API with Redis caching, a web client and LDAP-based role access control. We downloaded 678 PDFs and extracted 8,674 questions from 219 exams. Kafka ingestion reached 85.7 docs/s and, after killing the consumer and taking Elasticsearch down for 262 s, all 440 of 440 documents in that run were indexed with no loss and no duplicates. With caching, server-side median latency was 5.3~ms versus 186~ms without. All measurements ran on a 3.8~GB laptop; some reference latency goals were not met, and we discuss why. Kerberos authentication is out of scope.
 \end{abstract}
 
 \section{Introdução}
